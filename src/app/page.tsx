@@ -48,11 +48,11 @@ export default function NanoDreamPage() {
   const { toast } = useToast();
 
   const handleGenerate = useCallback((prompt: string) => {
-    if (!prompt || !prompt.trim()) {
+    if (!prompt || !prompt.trim() || !prompt.startsWith('http')) {
       toast({
         variant: 'destructive',
-        title: 'Empty Prompt',
-        description: 'The transcription was empty. Please try speaking again.',
+        title: 'Empty or Invalid Prompt',
+        description: 'The transcription was empty or invalid. Please try speaking again.',
       });
       setListeningState('idle');
       return;
@@ -132,15 +132,10 @@ export default function NanoDreamPage() {
     }
   }, []);
 
-  const startRecording = useCallback(async () => {
+  const startRecording = useCallback((stream: MediaStream) => {
     try {
-      if (!streamRef.current) {
-        console.error("Media stream not available.");
-        setListeningState('idle');
-        return;
-      }
       setListeningState('listening');
-      const recorder = new MediaRecorder(streamRef.current, { mimeType: 'audio/webm' });
+      const recorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
       mediaRecorderRef.current = recorder;
       
       recorder.ondataavailable = (event) => {
@@ -167,34 +162,6 @@ export default function NanoDreamPage() {
     }
   }, [processAudio, toast, stopRecording]);
 
-  const requestMicPermission = useCallback(async () => {
-    if (!navigator.mediaDevices?.getUserMedia) {
-        console.error('getUserMedia not supported on your browser!');
-        setHasMicPermission(false);
-        toast({
-            variant: 'destructive',
-            title: 'Unsupported Browser',
-            description: 'Your browser does not support the necessary features for audio recording.',
-        });
-        return false;
-    }
-    try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        streamRef.current = stream;
-        setHasMicPermission(true);
-        return true;
-    } catch (error) {
-        console.error('Error accessing microphone:', error);
-        setHasMicPermission(false);
-        toast({
-            variant: 'destructive',
-            title: 'Microphone Access Denied',
-            description: 'Please enable microphone permissions in your browser settings to use the speech feature.',
-        });
-        return false;
-    }
-  }, [toast]);
-
   const handleToggleListen = useCallback(async () => {
     if (listeningState !== 'idle') {
       if (listeningState === 'listening') {
@@ -203,15 +170,32 @@ export default function NanoDreamPage() {
       return;
     }
 
-    let permissionGranted = hasMicPermission;
-    if (permissionGranted === null || permissionGranted === false) {
-       permissionGranted = await requestMicPermission();
+    if (!navigator.mediaDevices?.getUserMedia) {
+      console.error('getUserMedia not supported on your browser!');
+      toast({
+          variant: 'destructive',
+          title: 'Unsupported Browser',
+          description: 'Your browser does not support the necessary features for audio recording.',
+      });
+      setHasMicPermission(false);
+      return;
     }
-   
-    if (permissionGranted) {
-      startRecording();
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      setHasMicPermission(true);
+      startRecording(stream);
+    } catch (error) {
+      console.error('Error accessing microphone:', error);
+      setHasMicPermission(false);
+      toast({
+          variant: 'destructive',
+          title: 'Microphone Access Denied',
+          description: 'Please enable microphone permissions in your browser settings to use the speech feature.',
+      });
     }
-  }, [listeningState, hasMicPermission, requestMicPermission, startRecording, stopRecording]);
+  }, [listeningState, startRecording, stopRecording, toast]);
   
   const handleTypedSubmit = (e: React.FormEvent) => {
     e.preventDefault();
