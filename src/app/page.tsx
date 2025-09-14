@@ -2,13 +2,15 @@
 
 import React, { useState, useEffect, useRef, useTransition, useCallback } from 'react';
 import Image from 'next/image';
-import { Cloud, LayoutGrid, List, LoaderCircle, Mic, MicOff, Trash2, WandSparkles } from 'lucide-react';
+import { Cloud, LayoutGrid, List, LoaderCircle, Mic, MicOff, Send, Speech, Trash2, Type, WandSparkles } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { getParsedPrompt, generateImage } from '@/app/actions';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
+import { Textarea } from '@/components/ui/textarea';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 type DreamImage = {
   id: string;
@@ -23,6 +25,7 @@ type DreamImage = {
 };
 
 type LayoutMode = 'collage' | 'timeline';
+type InputMode = 'speak' | 'type';
 
 interface SpeechRecognition extends EventTarget {
   continuous: boolean;
@@ -45,27 +48,29 @@ declare global {
 export default function NanoDreamPage() {
   const [images, setImages] = useState<DreamImage[]>([]);
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('collage');
+  const [inputMode, setInputMode] = useState<InputMode>('speak');
   const [focusedImageId, setFocusedImageId] = useState<string | null>(null);
   
   const [isListening, setIsListening] = useState(false);
   const [transcript, setTranscript] = useState('');
+  const [typedPrompt, setTypedPrompt] = useState('');
   const recognitionRef = useRef<SpeechRecognition | null>(null);
   const manualStopRef = useRef(false);
 
   const [isGenerating, startTransition] = useTransition();
   const { toast } = useToast();
 
-  const handleGenerate = useCallback((speech: string) => {
-    if (!speech.trim()) return;
+  const handleGenerate = useCallback((prompt: string) => {
+    if (!prompt.trim()) return;
 
     startTransition(async () => {
-      const parsedResult = await getParsedPrompt(speech);
+      const parsedResult = await getParsedPrompt(prompt);
 
       if (!parsedResult.success || !parsedResult.prompt) {
         toast({
           variant: 'destructive',
           title: 'Error Parsing Prompt',
-          description: parsedResult.error || 'Could not understand the speech.',
+          description: parsedResult.error || 'Could not process the prompt.',
         });
         return;
       }
@@ -84,7 +89,7 @@ export default function NanoDreamPage() {
       const newImage: DreamImage = {
         id: Date.now().toString(),
         url: imageResult.imageUrl,
-        prompt: speech,
+        prompt: prompt,
         refinedPrompt: parsedResult.prompt,
         position: {
           top: Math.random() * 50 + 10,
@@ -95,17 +100,21 @@ export default function NanoDreamPage() {
 
       setImages(prev => [...prev, newImage]);
       setFocusedImageId(newImage.id);
+      setTypedPrompt('');
     });
   }, [toast]);
   
   useEffect(() => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      toast({
-          variant: 'destructive',
-          title: 'Unsupported Browser',
-          description: 'Speech recognition is not supported in this browser.',
-      });
+      if (inputMode === 'speak') {
+        toast({
+            variant: 'destructive',
+            title: 'Unsupported Browser',
+            description: 'Speech recognition is not supported. Try typing.',
+        });
+        setInputMode('type');
+      }
       return;
     }
 
@@ -163,7 +172,7 @@ export default function NanoDreamPage() {
     return () => {
       recognition.stop();
     };
-  }, [toast, handleGenerate, transcript]);
+  }, [toast, handleGenerate, transcript, inputMode]);
 
   const handleToggleListen = () => {
     if (isListening) {
@@ -178,6 +187,11 @@ export default function NanoDreamPage() {
       recognitionRef.current?.start();
       setIsListening(true);
     }
+  };
+
+  const handleTypedSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    handleGenerate(typedPrompt);
   };
   
   const handleClearCanvas = () => setImages([]);
@@ -209,10 +223,6 @@ export default function NanoDreamPage() {
           <Button variant="ghost" size="icon" onClick={handleClearCanvas} aria-label="Clear Canvas">
             <Trash2 />
           </Button>
-          <Button onClick={handleToggleListen} className="w-36" variant={isListening ? "destructive" : "default"}>
-            {isListening ? <MicOff /> : <Mic />}
-            <span>{isListening ? 'Stop' : 'Dream'}</span>
-          </Button>
         </div>
       </header>
       
@@ -221,7 +231,7 @@ export default function NanoDreamPage() {
           <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-4">
             <WandSparkles className="size-16 text-muted-foreground/50 mb-4" />
             <h2 className="text-2xl font-bold">Describe Your Vision</h2>
-            <p className="text-muted-foreground max-w-md mt-2">Click the "Dream" button and speak your idea. An image will be generated and appear on the canvas. Click an image to see the prompt, and double-click the background to zoom out.</p>
+            <p className="text-muted-foreground max-w-md mt-2">Choose your input method below, speak or type your idea, and an image will appear on the canvas.</p>
           </div>
         )}
         
@@ -229,7 +239,7 @@ export default function NanoDreamPage() {
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-background/50 backdrop-blur-sm z-30">
             <LoaderCircle className="size-12 text-primary animate-spin mb-4" />
             <p className="text-lg font-medium">Dreaming up your image...</p>
-            {transcript && <p className="text-muted-foreground mt-2 max-w-md text-center">"{transcript}"</p>}
+            {(transcript || typedPrompt) && <p className="text-muted-foreground mt-2 max-w-md text-center">"{transcript || typedPrompt}"</p>}
           </div>
         )}
 
@@ -284,7 +294,7 @@ export default function NanoDreamPage() {
             >
               <CardHeader>
                 <CardTitle>Generated Dream</CardTitle>
-                <CardDescription>From your speech to a visual reality.</CardDescription>
+                <CardDescription>From your words to a visual reality.</CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="aspect-[10/16] relative rounded-lg overflow-hidden border">
@@ -295,7 +305,7 @@ export default function NanoDreamPage() {
                   <p className="text-sm bg-muted/50 p-3 rounded-md">{focusedImage.refinedPrompt}</p>
                 </div>
                 <div>
-                  <h4 className="font-semibold text-sm mb-1 text-muted-foreground">Original Speech</h4>
+                  <h4 className="font-semibold text-sm mb-1 text-muted-foreground">Original Input</h4>
                   <p className="text-sm bg-muted/50 p-3 rounded-md italic">"{focusedImage.prompt}"</p>
                 </div>
               </CardContent>
@@ -303,6 +313,42 @@ export default function NanoDreamPage() {
           </div>
         )}
       </main>
+
+      <footer className="p-4 border-t z-20 bg-background/80 backdrop-blur-sm">
+        <Tabs value={inputMode} onValueChange={(value) => setInputMode(value as InputMode)} className="w-full max-w-2xl mx-auto">
+          <TabsList className="grid w-full grid-cols-2">
+            <TabsTrigger value="speak"><Speech className="mr-2" />Speak</TabsTrigger>
+            <TabsTrigger value="type"><Type className="mr-2" />Type</TabsTrigger>
+          </TabsList>
+          <TabsContent value="speak" className="mt-4 flex justify-center">
+            <Button onClick={handleToggleListen} className="w-48 h-12 text-lg" variant={isListening ? "destructive" : "default"}>
+              {isListening ? <MicOff /> : <Mic />}
+              <span>{isListening ? 'Stop Listening' : 'Start Dreaming'}</span>
+            </Button>
+          </TabsContent>
+          <TabsContent value="type" className="mt-4">
+            <form onSubmit={handleTypedSubmit} className="flex items-center gap-2">
+              <Textarea
+                placeholder="A futuristic cityscape at sunset, with flying cars..."
+                value={typedPrompt}
+                onChange={(e) => setTypedPrompt(e.target.value)}
+                className="resize-none"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleTypedSubmit(e);
+                  }
+                }}
+              />
+              <Button type="submit" size="icon" className="h-full" disabled={isGenerating || !typedPrompt.trim()}>
+                <Send />
+              </Button>
+            </form>
+          </TabsContent>
+        </Tabs>
+      </footer>
     </div>
   );
 }
+
+    
