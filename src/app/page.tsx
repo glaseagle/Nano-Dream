@@ -6,7 +6,7 @@ import { Cloud, LayoutGrid, List, LoaderCircle, Mic, MicOff, Send, Speech, Trash
 
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
-import { getParsedPrompt, generateImage } from '@/app/actions';
+import { generateImage } from '@/app/actions';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import { Textarea } from '@/components/ui/textarea';
@@ -64,18 +64,7 @@ export default function NanoDreamPage() {
     if (!prompt.trim()) return;
 
     startTransition(async () => {
-      const parsedResult = await getParsedPrompt(prompt);
-
-      if (!parsedResult.success || !parsedResult.prompt) {
-        toast({
-          variant: 'destructive',
-          title: 'Error Parsing Prompt',
-          description: parsedResult.error || 'Could not process the prompt.',
-        });
-        return;
-      }
-      
-      const imageResult = await generateImage(parsedResult.prompt);
+      const imageResult = await generateImage(prompt);
       
       if (!imageResult.success || !imageResult.imageUrl) {
         toast({
@@ -90,7 +79,7 @@ export default function NanoDreamPage() {
         id: Date.now().toString(),
         url: imageResult.imageUrl,
         prompt: prompt,
-        refinedPrompt: parsedResult.prompt,
+        refinedPrompt: prompt,
         position: {
           top: Math.random() * 50 + 10,
           left: Math.random() * 50 + 10,
@@ -350,5 +339,3 @@ export default function NanoDreamPage() {
     </div>
   );
 }
-
-    
