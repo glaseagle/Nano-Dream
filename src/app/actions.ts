@@ -1,22 +1,54 @@
 'use server';
-import { textToImage } from "@/ai/flows/text-to-image";
 
 export async function generateImage(prompt: string): Promise<{ success: boolean; imageUrl?: string; error?: string }> {
   if (!prompt.trim()) {
     return { success: false, error: 'Prompt cannot be empty.' };
   }
 
+  const replicateProxy = "https://itp-ima-replicate-proxy.web.app/api/create_n_get";
+  
+  const data = {
+    model: "black-forest-labs/flux-schnell",
+    input: {
+      prompt: prompt,
+    },
+  };
+
+  const fetchOptions = {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      'Authorization': 'Bearer ', // Auth token is optional per docs
+    },
+    body: JSON.stringify(data),
+  };
+
   try {
-    const result = await textToImage(prompt);
+    const response = await fetch(replicateProxy, fetchOptions);
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error('Proxy Error:', errorText);
+      return { success: false, error: `The image generation service returned an error: ${response.status} ${response.statusText}. ${errorText}` };
+    }
+
+    const prediction = await response.json();
+
+    if (prediction.error) {
+      console.error('Replicate Error:', prediction.error);
+      return { success: false, error: `Image generation failed: ${prediction.error}` };
+    }
     
-    if (result && result.imageUrl) {
-      return { success: true, imageUrl: result.imageUrl };
+    const imageUrl = prediction.output?.[0];
+
+    if (imageUrl) {
+      return { success: true, imageUrl: imageUrl };
     } else {
-      return { success: false, error: 'Image generation failed to return a URL.' };
+      console.error('Invalid response from proxy:', prediction);
+      return { success: false, error: 'Image generation failed to return a valid URL.' };
     }
   } catch (error) {
     console.error('Error generating image:', error);
-    const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred.';
+    const errorMessage = error instanceof Error ? error.message : 'An unknown error occurred during fetch.';
     return { success: false, error: `Failed to generate image: ${errorMessage}` };
   }
 }
