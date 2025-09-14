@@ -127,12 +127,23 @@ export default function NanoDreamPage() {
 
     recognition.onerror = (event) => {
         let description = 'An unknown error occurred.';
-        if (event.error === 'network') {
-            description = 'Network error. Please check your internet connection.';
-        } else if (event.error === 'service-not-allowed' || event.error === 'not-allowed') {
-            description = 'Speech recognition service is not allowed. Please enable microphone permissions.';
-        } else if (event.error === 'no-speech') {
+        switch (event.error) {
+          case 'network':
+            description = 'Network error. The speech recognition service may be unavailable. Please try again later.';
+            break;
+          case 'service-not-allowed':
+          case 'not-allowed':
+            description = 'Microphone access denied. Please enable microphone permissions in your browser settings.';
+            break;
+          case 'no-speech':
             description = 'No speech was detected. Please try again.';
+            break;
+          case 'audio-capture':
+            description = 'Could not capture audio. Please check your microphone.';
+            break;
+          case 'aborted':
+            description = 'Speech recognition was aborted.';
+            break;
         }
       toast({
         variant: 'destructive',
