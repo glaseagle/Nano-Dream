@@ -43,7 +43,6 @@ export default function NanoDreamPage() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioChunksRef = useRef<Blob[]>([]);
-  const speechRecognitionRef = useRef<any | null>(null);
 
   const [isGenerating, startTransition] = useTransition();
   const { toast } = useToast();
@@ -83,10 +82,12 @@ export default function NanoDreamPage() {
 
   const handleGenerate = useCallback((prompt: string) => {
     if (!prompt || !prompt.trim()) {
-      // If we get an empty prompt back, just go back to listening without showing an error
-      if (inputMode === 'speak') {
-        setListeningState('listening');
-      }
+      toast({
+        variant: 'destructive',
+        title: 'Empty Prompt',
+        description: 'The transcription was empty. Please try speaking again.',
+      });
+      setListeningState('idle');
       return;
     }
     
@@ -101,11 +102,7 @@ export default function NanoDreamPage() {
           title: 'Error Generating Image',
           description: imageResult.error || 'The image could not be created.',
         });
-        if (inputMode === 'speak') {
-           setListeningState('listening');
-        } else {
-           setListeningState('idle');
-        }
+        setListeningState('idle');
         return;
       }
       
@@ -124,27 +121,17 @@ export default function NanoDreamPage() {
       setImages(prev => [...prev, newImage]);
       setFocusedImageId(newImage.id);
       setTypedPrompt('');
-
-      if (inputMode === 'speak') {
-        // Automatically start listening again for a continuous experience
-        handleToggleContinuousListen();
-      } else {
-        setListeningState('idle');
-      }
+      setListeningState('idle');
     });
-  }, [toast, inputMode]);
+  }, [toast]);
 
   const processAudio = useCallback(async () => {
     if (audioChunksRef.current.length === 0) {
-      if (listeningState === 'thinking') {
-        // If we were thinking but captured no audio, go back to listening
-        handleToggleContinuousListen();
-      }
+      setListeningState('idle');
       return;
     };
     
-    // This state is set in stopRecording before this is called
-    // setListeningState('thinking'); 
+    setListeningState('thinking'); 
     const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
     audioChunksRef.current = [];
 
@@ -161,25 +148,15 @@ export default function NanoDreamPage() {
           title: 'Transcription Failed',
           description: result.error || 'Could not understand audio. Please try again.',
         });
-        if(inputMode === 'speak') {
-          // Go back to listening if transcription fails
-          handleToggleContinuousListen();
-        } else {
-          setListeningState('idle');
-        }
+        setListeningState('idle');
       }
     };
-  }, [handleGenerate, toast, inputMode, listeningState]);
+  }, [handleGenerate, toast]);
   
   const stopRecording = useCallback(() => {
-    if (speechRecognitionRef.current) {
-      speechRecognitionRef.current.stop();
-      speechRecognitionRef.current = null;
-    }
     if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
       mediaRecorderRef.current.stop(); // This will trigger the 'onstop' event which calls processAudio
     }
-    setListeningState('thinking'); // Move to thinking state while audio is processed
   }, []);
 
   const startRecording = useCallback(async () => {
@@ -208,41 +185,8 @@ export default function NanoDreamPage() {
       
       recorder.start(); 
 
-      // Use Web Speech API for silence detection
-      const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-      if (SpeechRecognition) {
-          const recognition = new SpeechRecognition();
-          speechRecognitionRef.current = recognition;
-          recognition.interimResults = true;
-          recognition.continuous = false; // We only want to capture one utterance at a time
-
-          let silenceTimeout: NodeJS.Timeout;
-
-          recognition.onresult = () => {
-            // Reset the silence timer every time speech is detected
-            clearTimeout(silenceTimeout);
-            silenceTimeout = setTimeout(() => {
-              stopRecording();
-            }, 1500); // 1.5 seconds of silence
-          };
-
-          recognition.onstart = () => {
-             // Initial timeout to stop if no speech is detected at all
-             silenceTimeout = setTimeout(() => {
-              stopRecording();
-            }, 5000); // 5 seconds to start speaking
-          };
-
-          recognition.onerror = (event: any) => {
-            console.error('Speech recognition error:', event.error);
-            stopRecording(); // Stop on error
-          };
-
-          recognition.start();
-      } else {
-          // Fallback timer if SpeechRecognition is not available
-          setTimeout(stopRecording, 7000);
-      }
+      // Stop recording after 5 seconds
+      setTimeout(stopRecording, 5000);
 
     } catch (err) {
       console.error("Error starting recording:", err);
@@ -281,7 +225,7 @@ export default function NanoDreamPage() {
   const isBusy = isGenerating || listeningState === 'thinking';
 
   const getButtonState = () => {
-    if (listeningState === 'listening') return { text: 'Stop Dreaming', variant: 'destructive', icon: <MicOff /> };
+    if (listeningState === 'listening') return { text: 'Listening...', variant: 'destructive', icon: <MicOff /> };
     if (listeningState === 'thinking') return { text: 'Thinking...', variant: 'secondary', icon: <LoaderCircle className="animate-spin" /> };
     return { text: 'Start Dreaming', variant: 'default', icon: <Mic /> };
   }
@@ -419,7 +363,7 @@ export default function NanoDreamPage() {
                 onClick={handleToggleContinuousListen}
                 className="w-48 h-12 text-lg"
                 variant={buttonVariant as any}
-                disabled={listeningState === 'thinking' || !hasMicPermission}
+                disabled={listeningState !== 'idle' || !hasMicPermission}
               >
                 {buttonIcon}
                 <span>{buttonText}</span>
