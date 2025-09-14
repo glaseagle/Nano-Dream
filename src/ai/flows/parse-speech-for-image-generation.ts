@@ -28,7 +28,7 @@ const prompt = ai.definePrompt({
 
   User Speech: {{{$input}}}
 
-  Refined Prompt:`, // Ensure the AI returns ONLY the refined prompt.
+  Refined Prompt:`,
 });
 
 const parseSpeechForImageGenerationFlow = ai.defineFlow(
@@ -39,7 +39,6 @@ const parseSpeechForImageGenerationFlow = ai.defineFlow(
   },
   async input => {
     const {output} = await prompt(input);
-    // Fallback to the original input if the AI returns a nullish value.
     return output ?? input;
   }
 );
