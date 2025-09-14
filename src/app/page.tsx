@@ -7,6 +7,7 @@ import { Cloud, LayoutGrid, List, LoaderCircle, Mic, MicOff, Send, Speech, Trash
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { generateImage } from '@/app/actions';
+import { transcribeAndExtract } from '@/app/actions-speech';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import { Textarea } from '@/components/ui/textarea';
@@ -27,24 +28,6 @@ type DreamImage = {
 type LayoutMode = 'collage' | 'timeline';
 type InputMode = 'speak' | 'type';
 
-interface SpeechRecognition extends EventTarget {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  start: () => void;
-  stop: () => void;
-  onresult: (event: any) => void;
-  onerror: (event: any) => void;
-  onend: () => void;
-}
-
-declare global {
-  interface Window {
-    SpeechRecognition: { new (): SpeechRecognition };
-    webkitSpeechRecognition: { new (): SpeechRecognition };
-  }
-}
-
 export default function NanoDreamPage() {
   const [images, setImages] = useState<DreamImage[]>([]);
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('collage');
@@ -52,10 +35,9 @@ export default function NanoDreamPage() {
   const [focusedImageId, setFocusedImageId] = useState<string | null>(null);
   
   const [isListening, setIsListening] = useState(false);
-  const [transcript, setTranscript] = useState('');
   const [typedPrompt, setTypedPrompt] = useState('');
-  const recognitionRef = useRef<SpeechRecognition | null>(null);
-  const manualStopRef = useRef(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
 
   const [isGenerating, startTransition] = useTransition();
   const { toast } = useToast();
@@ -74,7 +56,7 @@ export default function NanoDreamPage() {
         });
         return;
       }
-
+      
       const newImage: DreamImage = {
         id: Date.now().toString(),
         url: imageResult.imageUrl,
@@ -93,88 +75,65 @@ export default function NanoDreamPage() {
     });
   }, [toast]);
   
-  useEffect(() => {
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      if (inputMode === 'speak') {
-        toast({
-            variant: 'destructive',
-            title: 'Unsupported Browser',
-            description: 'Speech recognition is not supported. Try typing.',
-        });
-        setInputMode('type');
-      }
-      return;
-    }
+  const handleStartRecording = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+      
+      recorder.ondataavailable = (event) => {
+        audioChunksRef.current.push(event.data);
+      };
 
-    recognitionRef.current = new SpeechRecognition();
-    const recognition = recognitionRef.current;
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.lang = 'en-US';
+      recorder.onstop = async () => {
+        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        audioChunksRef.current = [];
 
-    recognition.onresult = (event) => {
-      let finalTranscript = '';
-      for (let i = event.resultIndex; i < event.results.length; ++i) {
-        if (event.results[i].isFinal) {
-          finalTranscript += event.results[i][0].transcript;
-        }
-      }
-      setTranscript(prev => prev + finalTranscript);
-    };
-
-    recognition.onerror = (event) => {
-        let description = 'An unknown error occurred.';
-        switch (event.error) {
-          case 'network':
-            description = 'Network error. The speech recognition service may be unavailable. Please try again later.';
-            break;
-          case 'service-not-allowed':
-          case 'not-allowed':
-            description = 'Microphone access denied. Please enable microphone permissions in your browser settings.';
-            break;
-          case 'no-speech':
-            description = 'No speech was detected. Please try again.';
-            break;
-          case 'audio-capture':
-            description = 'Could not capture audio. Please check your microphone.';
-            break;
-          case 'aborted':
-            description = 'Speech recognition was aborted.';
-            break;
-        }
+        const reader = new FileReader();
+        reader.readAsDataURL(audioBlob);
+        reader.onloadend = async () => {
+          const base64Audio = reader.result as string;
+          startTransition(async () => {
+            const result = await transcribeAndExtract(base64Audio);
+            if (result.success && result.prompt) {
+              handleGenerate(result.prompt);
+            } else {
+              toast({
+                variant: 'destructive',
+                title: 'Transcription Failed',
+                description: result.error || 'Could not understand audio.',
+              });
+            }
+          });
+        };
+      };
+      
+      recorder.start();
+      setIsListening(true);
+    } catch (err) {
+      console.error("Error starting recording:", err);
       toast({
         variant: 'destructive',
-        title: 'Speech Recognition Error',
-        description: description,
+        title: 'Microphone Error',
+        description: 'Could not access microphone. Please check permissions and connections.',
       });
-    };
+    }
+  };
 
-    recognition.onend = () => {
+  const handleStopRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+      mediaRecorderRef.current.stop();
       setIsListening(false);
-      if (!manualStopRef.current && transcript.trim()) {
-        handleGenerate(transcript);
-      }
-      setTranscript('');
-    };
-
-    return () => {
-      recognition.stop();
-    };
-  }, [toast, handleGenerate, transcript, inputMode]);
+      // Stop all media tracks to turn off the microphone indicator
+      mediaRecorderRef.current.stream.getTracks().forEach(track => track.stop());
+    }
+  };
 
   const handleToggleListen = () => {
     if (isListening) {
-      manualStopRef.current = true;
-      recognitionRef.current?.stop();
-      if (transcript.trim()) {
-          handleGenerate(transcript);
-      }
+      handleStopRecording();
     } else {
-      manualStopRef.current = false;
-      setTranscript('');
-      recognitionRef.current?.start();
-      setIsListening(true);
+      handleStartRecording();
     }
   };
 
@@ -228,7 +187,7 @@ export default function NanoDreamPage() {
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-background/50 backdrop-blur-sm z-30">
             <LoaderCircle className="size-12 text-primary animate-spin mb-4" />
             <p className="text-lg font-medium">Dreaming up your image...</p>
-            {(transcript || typedPrompt) && <p className="text-muted-foreground mt-2 max-w-md text-center">"{transcript || typedPrompt}"</p>}
+            {typedPrompt && <p className="text-muted-foreground mt-2 max-w-md text-center">"{typedPrompt}"</p>}
           </div>
         )}
 

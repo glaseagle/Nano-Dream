@@ -1,2 +1,5 @@
 import { config } from 'dotenv';
 config();
+
+// Import flows so that they are registered with Genkit
+import './flows/speech-to-text';
