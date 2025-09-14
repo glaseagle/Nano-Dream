@@ -27,6 +27,8 @@ type DreamImage = {
 
 type LayoutMode = 'collage' | 'timeline';
 type InputMode = 'speak' | 'type';
+type ListeningState = 'idle' | 'listening' | 'thinking';
+
 
 export default function NanoDreamPage() {
   const [images, setImages] = useState<DreamImage[]>([]);
@@ -34,16 +36,25 @@ export default function NanoDreamPage() {
   const [inputMode, setInputMode] = useState<InputMode>('speak');
   const [focusedImageId, setFocusedImageId] = useState<string | null>(null);
   
-  const [isListening, setIsListening] = useState(false);
+  const [listeningState, setListeningState] = useState<ListeningState>('idle');
   const [typedPrompt, setTypedPrompt] = useState('');
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const silenceTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   const [isGenerating, startTransition] = useTransition();
   const { toast } = useToast();
 
   const handleGenerate = useCallback((prompt: string) => {
-    if (!prompt.trim()) return;
+    if (!prompt.trim()) {
+      if (inputMode === 'speak') {
+        // If in speak mode and prompt is empty, just go back to listening
+        setListeningState('listening');
+      }
+      return;
+    }
+    
+    setListeningState('thinking');
 
     startTransition(async () => {
       const imageResult = await generateImage(prompt);
@@ -54,6 +65,11 @@ export default function NanoDreamPage() {
           title: 'Error Generating Image',
           description: imageResult.error || 'The image could not be created.',
         });
+        if (inputMode === 'speak') {
+           setListeningState('listening'); // Go back to listening on error
+        } else {
+           setListeningState('idle');
+        }
         return;
       }
       
@@ -72,71 +88,92 @@ export default function NanoDreamPage() {
       setImages(prev => [...prev, newImage]);
       setFocusedImageId(newImage.id);
       setTypedPrompt('');
+
+      if (inputMode === 'speak') {
+        // Automatically start listening again after successful generation
+        setListeningState('listening');
+      } else {
+        setListeningState('idle');
+      }
     });
-  }, [toast]);
+  }, [toast, inputMode]);
+
+  const processAudio = useCallback(async () => {
+    if (audioChunksRef.current.length === 0) {
+      // If no audio was captured, just go back to listening
+      setListeningState('listening');
+      return;
+    };
+    
+    setListeningState('thinking');
+    const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+    audioChunksRef.current = [];
+
+    const reader = new FileReader();
+    reader.readAsDataURL(audioBlob);
+    reader.onloadend = async () => {
+      const base64Audio = reader.result as string;
+      const result = await transcribeAndExtract(base64Audio);
+      if (result.success && result.prompt) {
+        handleGenerate(result.prompt);
+      } else {
+        toast({
+          variant: 'destructive',
+          title: 'Transcription Failed',
+          description: result.error || 'Could not understand audio. Please try again.',
+        });
+        // Go back to listening even if transcription fails
+        setListeningState('listening');
+      }
+    };
+  }, [handleGenerate, toast]);
   
-  const handleStartRecording = async () => {
+  const stopRecording = useCallback(() => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+      mediaRecorderRef.current.stop();
+    }
+  }, []);
+
+  const startRecording = useCallback(async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const recorder = new MediaRecorder(stream);
       mediaRecorderRef.current = recorder;
       
       recorder.ondataavailable = (event) => {
-        audioChunksRef.current.push(event.data);
+        if (event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
       };
 
-      recorder.onstop = async () => {
-        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-        audioChunksRef.current = [];
-
-        const reader = new FileReader();
-        reader.readAsDataURL(audioBlob);
-        reader.onloadend = async () => {
-          const base64Audio = reader.result as string;
-          startTransition(async () => {
-            const result = await transcribeAndExtract(base64Audio);
-            if (result.success && result.prompt) {
-              handleGenerate(result.prompt);
-            } else {
-              toast({
-                variant: 'destructive',
-                title: 'Transcription Failed',
-                description: result.error || 'Could not understand audio.',
-              });
-            }
-          });
-        };
-      };
+      recorder.onstop = processAudio;
       
-      recorder.start();
-      setIsListening(true);
+      recorder.start(3000); // Record in 3-second chunks
+      setListeningState('listening');
     } catch (err) {
       console.error("Error starting recording:", err);
       toast({
         variant: 'destructive',
         title: 'Microphone Error',
-        description: 'Could not access microphone. Please check permissions and connections.',
+        description: 'Could not access microphone. Please check permissions.',
       });
+      setListeningState('idle');
     }
-  };
+  }, [processAudio, toast]);
 
-  const handleStopRecording = () => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-      mediaRecorderRef.current.stop();
-      setIsListening(false);
+  const handleToggleContinuousListen = useCallback(() => {
+    if (listeningState === 'listening' || listeningState === 'thinking') {
+      stopRecording();
       // Stop all media tracks to turn off the microphone indicator
-      mediaRecorderRef.current.stream.getTracks().forEach(track => track.stop());
-    }
-  };
-
-  const handleToggleListen = () => {
-    if (isListening) {
-      handleStopRecording();
+      if(mediaRecorderRef.current) {
+        mediaRecorderRef.current.stream.getTracks().forEach(track => track.stop());
+      }
+      setListeningState('idle');
     } else {
-      handleStartRecording();
+      startRecording();
     }
-  };
-
+  }, [listeningState, startRecording, stopRecording]);
+  
   const handleTypedSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     handleGenerate(typedPrompt);
@@ -150,6 +187,16 @@ export default function NanoDreamPage() {
   };
   
   const focusedImage = images.find(img => img.id === focusedImageId);
+
+  const isBusy = isGenerating || listeningState === 'thinking';
+
+  const getButtonState = () => {
+    if (listeningState === 'listening') return { text: 'Stop Dreaming', variant: 'destructive', icon: <MicOff /> };
+    if (listeningState === 'thinking') return { text: 'Thinking...', variant: 'secondary', icon: <LoaderCircle className="animate-spin" /> };
+    return { text: 'Start Dreaming', variant: 'default', icon: <Mic /> };
+  }
+
+  const {text: buttonText, variant: buttonVariant, icon: buttonIcon} = getButtonState();
 
   return (
     <div className="flex flex-col h-dvh bg-background text-foreground font-headline overflow-hidden">
@@ -175,7 +222,7 @@ export default function NanoDreamPage() {
       </header>
       
       <main className="flex-1 relative" onDoubleClick={() => setFocusedImageId(null)}>
-        {images.length === 0 && !isGenerating && (
+        {images.length === 0 && !isBusy && (
           <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-4">
             <WandSparkles className="size-16 text-muted-foreground/50 mb-4" />
             <h2 className="text-2xl font-bold">Describe Your Vision</h2>
@@ -183,10 +230,12 @@ export default function NanoDreamPage() {
           </div>
         )}
         
-        {isGenerating && (
+        {isBusy && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-background/50 backdrop-blur-sm z-30">
             <LoaderCircle className="size-12 text-primary animate-spin mb-4" />
-            <p className="text-lg font-medium">Dreaming up your image...</p>
+            <p className="text-lg font-medium">
+              {listeningState === 'thinking' ? 'Processing your vision...' : 'Dreaming up your image...'}
+            </p>
             {typedPrompt && <p className="text-muted-foreground mt-2 max-w-md text-center">"{typedPrompt}"</p>}
           </div>
         )}
@@ -218,13 +267,13 @@ export default function NanoDreamPage() {
               >
                 <Image
                   src={image.url}
-                  alt={image.refinedPrompt}
+                  alt={image.prompt}
                   fill
                   className="object-cover rounded-lg"
                   sizes="(max-width: 768px) 50vw, 30vw"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-black/70 to-transparent rounded-lg opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-4">
-                  <p className="text-white/90 text-sm line-clamp-2">{image.refinedPrompt}</p>
+                  <p className="text-white/90 text-sm line-clamp-2">{image.prompt}</p>
                 </div>
               </div>
             ))}
@@ -246,14 +295,10 @@ export default function NanoDreamPage() {
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="aspect-[10/16] relative rounded-lg overflow-hidden border">
-                  <Image src={focusedImage.url} alt={focusedImage.refinedPrompt} fill className="object-cover" />
+                  <Image src={focusedImage.url} alt={focusedImage.prompt} fill className="object-cover" />
                 </div>
                 <div>
-                  <h4 className="font-semibold text-sm mb-1 text-primary">Generated Prompt</h4>
-                  <p className="text-sm bg-muted/50 p-3 rounded-md">{focusedImage.refinedPrompt}</p>
-                </div>
-                <div>
-                  <h4 className="font-semibold text-sm mb-1 text-muted-foreground">Original Input</h4>
+                  <h4 className="font-semibold text-sm mb-1 text-muted-foreground">Your Input</h4>
                   <p className="text-sm bg-muted/50 p-3 rounded-md italic">"{focusedImage.prompt}"</p>
                 </div>
               </CardContent>
@@ -269,10 +314,15 @@ export default function NanoDreamPage() {
             <TabsTrigger value="type"><Type className="mr-2" />Type</TabsTrigger>
           </TabsList>
           <TabsContent value="speak" className="mt-4 flex justify-center">
-            <Button onClick={handleToggleListen} className="w-48 h-12 text-lg" variant={isListening ? "destructive" : "default"}>
-              {isListening ? <MicOff /> : <Mic />}
-              <span>{isListening ? 'Stop Listening' : 'Start Dreaming'}</span>
-            </Button>
+             <Button
+                onClick={handleToggleContinuousListen}
+                className="w-48 h-12 text-lg"
+                variant={buttonVariant as any}
+                disabled={listeningState === 'thinking'}
+              >
+                {buttonIcon}
+                <span>{buttonText}</span>
+              </Button>
           </TabsContent>
           <TabsContent value="type" className="mt-4">
             <form onSubmit={handleTypedSubmit} className="flex items-center gap-2">
@@ -298,3 +348,5 @@ export default function NanoDreamPage() {
     </div>
   );
 }
+
+    
