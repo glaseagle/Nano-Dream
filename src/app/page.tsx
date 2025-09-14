@@ -39,19 +39,20 @@ export default function NanoDreamPage() {
   
   const [listeningState, setListeningState] = useState<ListeningState>('idle');
   const [typedPrompt, setTypedPrompt] = useState('');
-  const [hasCameraPermission, setHasCameraPermission] = useState(false);
+  const [hasMicPermission, setHasMicPermission] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const speechRecognitionRef = useRef<any | null>(null);
 
   const [isGenerating, startTransition] = useTransition();
   const { toast } = useToast();
 
   useEffect(() => {
-    const getCameraPermission = async () => {
+    const getMicPermission = async () => {
       if (!navigator.mediaDevices?.getUserMedia) {
         console.error('getUserMedia not supported on your browser!');
-        setHasCameraPermission(false);
+        setHasMicPermission(false);
         toast({
           variant: 'destructive',
           title: 'Unsupported Browser',
@@ -61,14 +62,14 @@ export default function NanoDreamPage() {
       }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({audio: true});
-        setHasCameraPermission(true);
+        setHasMicPermission(true);
 
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
         }
       } catch (error) {
-        console.error('Error accessing camera:', error);
-        setHasCameraPermission(false);
+        console.error('Error accessing microphone:', error);
+        setHasMicPermission(false);
         toast({
           variant: 'destructive',
           title: 'Microphone Access Denied',
@@ -77,11 +78,12 @@ export default function NanoDreamPage() {
       }
     };
 
-    getCameraPermission();
+    getMicPermission();
   }, [toast]);
 
   const handleGenerate = useCallback((prompt: string) => {
-    if (!prompt.trim()) {
+    if (!prompt || !prompt.trim()) {
+      // If we get an empty prompt back, just go back to listening without showing an error
       if (inputMode === 'speak') {
         setListeningState('listening');
       }
@@ -124,7 +126,8 @@ export default function NanoDreamPage() {
       setTypedPrompt('');
 
       if (inputMode === 'speak') {
-        setListeningState('listening');
+        // Automatically start listening again for a continuous experience
+        handleToggleContinuousListen();
       } else {
         setListeningState('idle');
       }
@@ -135,12 +138,13 @@ export default function NanoDreamPage() {
     if (audioChunksRef.current.length === 0) {
       if (listeningState === 'thinking') {
         // If we were thinking but captured no audio, go back to listening
-        setListeningState('listening');
+        handleToggleContinuousListen();
       }
       return;
     };
     
-    setListeningState('thinking');
+    // This state is set in stopRecording before this is called
+    // setListeningState('thinking'); 
     const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
     audioChunksRef.current = [];
 
@@ -158,7 +162,8 @@ export default function NanoDreamPage() {
           description: result.error || 'Could not understand audio. Please try again.',
         });
         if(inputMode === 'speak') {
-          setListeningState('listening');
+          // Go back to listening if transcription fails
+          handleToggleContinuousListen();
         } else {
           setListeningState('idle');
         }
@@ -167,23 +172,30 @@ export default function NanoDreamPage() {
   }, [handleGenerate, toast, inputMode, listeningState]);
   
   const stopRecording = useCallback(() => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-      mediaRecorderRef.current.stop();
+    if (speechRecognitionRef.current) {
+      speechRecognitionRef.current.stop();
+      speechRecognitionRef.current = null;
     }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+      mediaRecorderRef.current.stop(); // This will trigger the 'onstop' event which calls processAudio
+    }
+    setListeningState('thinking'); // Move to thinking state while audio is processed
   }, []);
 
   const startRecording = useCallback(async () => {
-    if (!videoRef.current?.srcObject) {
+    if (!videoRef.current?.srcObject || !hasMicPermission) {
       toast({
         variant: 'destructive',
         title: 'Microphone Not Ready',
         description: 'Please grant microphone permissions and try again.',
       });
+      setListeningState('idle');
       return;
     }
     try {
+      setListeningState('listening');
       const stream = videoRef.current.srcObject as MediaStream;
-      const recorder = new MediaRecorder(stream);
+      const recorder = new MediaRecorder(stream, { mimeType: 'audio/webm' });
       mediaRecorderRef.current = recorder;
       
       recorder.ondataavailable = (event) => {
@@ -195,18 +207,41 @@ export default function NanoDreamPage() {
       recorder.onstop = processAudio;
       
       recorder.start(); 
-      setListeningState('listening');
 
-      // Automatically stop after a few seconds of silence
-      const speechEvents = new (window as any).SpeechRecognition();
-      if (speechEvents) {
-          speechEvents.start();
-          speechEvents.onend = () => {
+      // Use Web Speech API for silence detection
+      const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      if (SpeechRecognition) {
+          const recognition = new SpeechRecognition();
+          speechRecognitionRef.current = recognition;
+          recognition.interimResults = true;
+          recognition.continuous = false; // We only want to capture one utterance at a time
+
+          let silenceTimeout: NodeJS.Timeout;
+
+          recognition.onresult = () => {
+            // Reset the silence timer every time speech is detected
+            clearTimeout(silenceTimeout);
+            silenceTimeout = setTimeout(() => {
               stopRecording();
+            }, 1500); // 1.5 seconds of silence
           };
+
+          recognition.onstart = () => {
+             // Initial timeout to stop if no speech is detected at all
+             silenceTimeout = setTimeout(() => {
+              stopRecording();
+            }, 5000); // 5 seconds to start speaking
+          };
+
+          recognition.onerror = (event: any) => {
+            console.error('Speech recognition error:', event.error);
+            stopRecording(); // Stop on error
+          };
+
+          recognition.start();
       } else {
           // Fallback timer if SpeechRecognition is not available
-          setTimeout(stopRecording, 5000);
+          setTimeout(stopRecording, 7000);
       }
 
     } catch (err) {
@@ -218,15 +253,15 @@ export default function NanoDreamPage() {
       });
       setListeningState('idle');
     }
-  }, [processAudio, toast, stopRecording]);
+  }, [processAudio, toast, stopRecording, hasMicPermission]);
 
   const handleToggleContinuousListen = useCallback(() => {
-    if (listeningState === 'listening' || listeningState === 'thinking') {
-      stopRecording();
-      setListeningState('idle');
-    } else {
+    if (listeningState === 'idle') {
       startRecording();
+    } else if (listeningState === 'listening') {
+      stopRecording();
     }
+    // If 'thinking', do nothing until the current process finishes
   }, [listeningState, startRecording, stopRecording]);
   
   const handleTypedSubmit = (e: React.FormEvent) => {
@@ -372,11 +407,11 @@ export default function NanoDreamPage() {
             <TabsTrigger value="type"><Type className="mr-2" />Type</TabsTrigger>
           </TabsList>
           <TabsContent value="speak" className="mt-4 flex flex-col items-center justify-center gap-4">
-             {!hasCameraPermission && (
+             {!hasMicPermission && (
                 <Alert variant="destructive" className="w-full">
                   <AlertTitle>Microphone Access Required</AlertTitle>
                   <AlertDescription>
-                    Please allow microphone access in your browser settings to use this feature.
+                    Please allow microphone access in your browser settings to use this feature. Refresh the page after granting permission.
                   </AlertDescription>
                 </Alert>
              )}
@@ -384,7 +419,7 @@ export default function NanoDreamPage() {
                 onClick={handleToggleContinuousListen}
                 className="w-48 h-12 text-lg"
                 variant={buttonVariant as any}
-                disabled={listeningState === 'thinking' || !hasCameraPermission}
+                disabled={listeningState === 'thinking' || !hasMicPermission}
               >
                 {buttonIcon}
                 <span>{buttonText}</span>
@@ -414,5 +449,3 @@ export default function NanoDreamPage() {
     </div>
   );
 }
-
-    
