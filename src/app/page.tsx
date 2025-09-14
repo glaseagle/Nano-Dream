@@ -199,7 +199,7 @@ export default function NanoDreamPage() {
     }
   }, [processAudio, toast, stopRecording, hasMicPermission]);
 
-  const handleToggleContinuousListen = useCallback(() => {
+  const handleToggleListen = useCallback(() => {
     if (listeningState === 'idle') {
       startRecording();
     } else if (listeningState === 'listening') {
@@ -360,7 +360,7 @@ export default function NanoDreamPage() {
                 </Alert>
              )}
              <Button
-                onClick={handleToggleContinuousListen}
+                onClick={handleToggleListen}
                 className="w-48 h-12 text-lg"
                 variant={buttonVariant as any}
                 disabled={listeningState !== 'idle' || !hasMicPermission}
