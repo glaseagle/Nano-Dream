@@ -20,7 +20,9 @@ export async function generateImage(prompt: string): Promise<{ success: boolean;
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        prompt: `shot on iphone, ${prompt}`,
+        input: {
+          prompt: prompt,
+        },
       }),
       cache: 'no-store',
     });
