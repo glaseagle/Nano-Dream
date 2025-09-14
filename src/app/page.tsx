@@ -126,10 +126,18 @@ export default function NanoDreamPage() {
     };
 
     recognition.onerror = (event) => {
+        let description = 'An unknown error occurred.';
+        if (event.error === 'network') {
+            description = 'Network error. Please check your internet connection.';
+        } else if (event.error === 'service-not-allowed' || event.error === 'not-allowed') {
+            description = 'Speech recognition service is not allowed. Please enable microphone permissions.';
+        } else if (event.error === 'no-speech') {
+            description = 'No speech was detected. Please try again.';
+        }
       toast({
         variant: 'destructive',
         title: 'Speech Recognition Error',
-        description: event.error,
+        description: description,
       });
     };
 
